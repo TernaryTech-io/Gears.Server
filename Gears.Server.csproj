@@ -1,0 +1,46 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <RootNamespace>Gears.Server</RootNamespace>
+    <Description>The Gears server: the Studio's API, sign-in, setup and licensing. It serves the built Studio from wwwroot.</Description>
+    <!-- Program and the endpoint classes are the API surface; their doc comments aren't needed for callers. -->
+    <NoWarn>$(NoWarn);1591</NoWarn>
+    <!-- data/ holds the server's database and, under repos/, every project's generated solution: never part of this build. -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);data/**</DefaultItemExcludes>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Core\Gears.Core.csproj" />
+    <!-- The connectors shipped with Gears: workflows on the server and the Studio's credential tests use them. -->
+    <ProjectReference Include="..\Connectors\Gears.Connectors.S3\Gears.Connectors.S3.csproj" />
+    <ProjectReference Include="..\Connectors\Gears.Connectors.OpenSearch\Gears.Connectors.OpenSearch.csproj" />
+    <ProjectReference Include="..\Connectors\Gears.Connectors.Elasticsearch\Gears.Connectors.Elasticsearch.csproj" />
+    <ProjectReference Include="..\Connectors\Gears.Connectors.Smb\Gears.Connectors.Smb.csproj" />
+    <ProjectReference Include="..\Connectors\Gears.Connectors.Sftp\Gears.Connectors.Sftp.csproj" />
+    <ProjectReference Include="..\Connectors\Gears.Connectors.WebDav\Gears.Connectors.WebDav.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Forwards /apps/{project}/{environment}/… to the environment's app (IHttpForwarder only). -->
+    <PackageReference Include="Yarp.ReverseProxy" />
+    <!-- Sign-in with OpenID Connect identity providers, one scheme each, added at runtime (Auth/IdentityProviderSchemes.cs). -->
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.OpenIdConnect" />
+    <PackageReference Include="ITfoxtec.Identity.Saml2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Gears.Server.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The licences of what the file-server connectors include (SMBLibrary, LGPL-3.0: Connectors-Plan decision 9; SSH.NET). -->
+    <None Include="..\..\THIRD-PARTY-NOTICES.md" Link="THIRD-PARTY-NOTICES.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The templates new projects are created from (Gears:Workspaces:TemplatesPath, default <app>/templates). -->
+    <None Include="..\Templates\content\**\*" Exclude="..\Templates\content\**\bin\**;..\Templates\content\**\obj\**"
+          LinkBase="templates" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

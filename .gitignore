@@ -1,0 +1,10 @@
+bin/
+obj/
+.vs/
+*.user
+
+# The Studio's build output (npm run build, in the Studio's repository).
+wwwroot/
+
+# Local server data: the default SQLite database, Data Protection keys, the dev license key.
+data/
