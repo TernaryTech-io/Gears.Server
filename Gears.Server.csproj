@@ -5,19 +5,20 @@
     <Description>The Gears server: the Studio's API, sign-in, setup and licensing. It serves the built Studio from wwwroot.</Description>
     <!-- Program and the endpoint classes are the API surface; their doc comments aren't needed for callers. -->
     <NoWarn>$(NoWarn);1591</NoWarn>
-    <!-- data/ holds the server's database and, under repos/, every project's generated solution: never part of this build. -->
-    <DefaultItemExcludes>$(DefaultItemExcludes);data/**</DefaultItemExcludes>
+    <!-- data/ holds the server's database and, under repos/, every project's generated solution: never part of this build.
+         The tests are a project of their own. -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);data/**;tests/**;artifacts/**</DefaultItemExcludes>
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\Core\Gears.Core.csproj" />
+    <PackageReference Include="Gears.Core" />
     <!-- The connectors shipped with Gears: workflows on the server and the Studio's credential tests use them. -->
-    <ProjectReference Include="..\Connectors\Gears.Connectors.S3\Gears.Connectors.S3.csproj" />
-    <ProjectReference Include="..\Connectors\Gears.Connectors.OpenSearch\Gears.Connectors.OpenSearch.csproj" />
-    <ProjectReference Include="..\Connectors\Gears.Connectors.Elasticsearch\Gears.Connectors.Elasticsearch.csproj" />
-    <ProjectReference Include="..\Connectors\Gears.Connectors.Smb\Gears.Connectors.Smb.csproj" />
-    <ProjectReference Include="..\Connectors\Gears.Connectors.Sftp\Gears.Connectors.Sftp.csproj" />
-    <ProjectReference Include="..\Connectors\Gears.Connectors.WebDav\Gears.Connectors.WebDav.csproj" />
+    <PackageReference Include="Gears.Connectors.S3" />
+    <PackageReference Include="Gears.Connectors.OpenSearch" />
+    <PackageReference Include="Gears.Connectors.Elasticsearch" />
+    <PackageReference Include="Gears.Connectors.Smb" />
+    <PackageReference Include="Gears.Connectors.Sftp" />
+    <PackageReference Include="Gears.Connectors.WebDav" />
   </ItemGroup>
 
   <ItemGroup>
@@ -26,6 +27,8 @@
     <!-- Sign-in with OpenID Connect identity providers, one scheme each, added at runtime (Auth/IdentityProviderSchemes.cs). -->
     <PackageReference Include="Microsoft.AspNetCore.Authentication.OpenIdConnect" />
     <PackageReference Include="ITfoxtec.Identity.Saml2" />
+    <!-- Only raises the one the packages above bring: 10.0.2 has a known vulnerability (GHSA-jhxf-6qff-p2jg). -->
+    <PackageReference Include="Microsoft.Bcl.Cryptography" />
   </ItemGroup>
 
   <ItemGroup>
@@ -34,12 +37,19 @@
 
   <ItemGroup>
     <!-- The licences of what the file-server connectors include (SMBLibrary, LGPL-3.0: Connectors-Plan decision 9; SSH.NET). -->
-    <None Include="..\..\THIRD-PARTY-NOTICES.md" Link="THIRD-PARTY-NOTICES.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Update="THIRD-PARTY-NOTICES.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <!--
+    The templates new projects are created from (Gears:Workspaces:TemplatesPath, default <app>/templates): the
+    Gears.Templates package's. To use a working copy: -p:GearsTemplatesPath=<Gears.Templates>/content.
+  -->
+  <PropertyGroup>
+    <GearsTemplatesPath Condition="'$(GearsTemplatesPath)' == ''">$([MSBuild]::EnsureTrailingSlash('$(NuGetPackageRoot)'))gears.templates/$(GearsTemplatesVersion)/content</GearsTemplatesPath>
+  </PropertyGroup>
   <ItemGroup>
-    <!-- The templates new projects are created from (Gears:Workspaces:TemplatesPath, default <app>/templates). -->
-    <None Include="..\Templates\content\**\*" Exclude="..\Templates\content\**\bin\**;..\Templates\content\**\obj\**"
+    <PackageDownload Include="Gears.Templates" Version="[$(GearsTemplatesVersion)]" />
+    <None Include="$(GearsTemplatesPath)/**/*" Exclude="$(GearsTemplatesPath)/**/bin/**;$(GearsTemplatesPath)/**/obj/**"
           LinkBase="templates" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 

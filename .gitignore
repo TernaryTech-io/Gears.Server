@@ -8,3 +8,6 @@ wwwroot/
 
 # Local server data: the default SQLite database, Data Protection keys, the dev license key.
 data/
+
+# Packages for the tests (eng/test-feed.sh).
+/artifacts/
