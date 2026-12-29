@@ -1,8 +1,7 @@
 <Project>
   <PropertyGroup>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
-    <!-- 0.2.1 can't make projects from the current templates. Use 0.2.2 once it's released. -->
-    <GearsCoreVersion>0.2.3</GearsCoreVersion>
+    <GearsCoreVersion>0.2.5</GearsCoreVersion>
     <GearsConnectorsVersion>0.1.3</GearsConnectorsVersion>
     <!-- The templates new projects are created from. -->
     <GearsTemplatesVersion>0.1.1</GearsTemplatesVersion>
