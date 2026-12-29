@@ -1,0 +1,39 @@
+<Project>
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+    <!-- 0.2.1 can't make projects from the current templates. Use 0.2.2 once it's released. -->
+    <GearsCoreVersion>0.2.3</GearsCoreVersion>
+    <GearsConnectorsVersion>0.1.3</GearsConnectorsVersion>
+    <!-- The templates new projects are created from. -->
+    <GearsTemplatesVersion>0.1.1</GearsTemplatesVersion>
+    <!-- The tests run the CLI's commands against the server. -->
+    <GearsCliVersion>0.1.1</GearsCliVersion>
+  </PropertyGroup>
+  <ItemGroup Label="Gears">
+    <PackageVersion Include="Gears.Core" Version="$(GearsCoreVersion)" />
+    <PackageVersion Include="Gears.Connectors.S3" Version="$(GearsConnectorsVersion)" />
+    <PackageVersion Include="Gears.Connectors.OpenSearch" Version="$(GearsConnectorsVersion)" />
+    <PackageVersion Include="Gears.Connectors.Elasticsearch" Version="$(GearsConnectorsVersion)" />
+    <PackageVersion Include="Gears.Connectors.Smb" Version="$(GearsConnectorsVersion)" />
+    <PackageVersion Include="Gears.Connectors.Sftp" Version="$(GearsConnectorsVersion)" />
+    <PackageVersion Include="Gears.Connectors.WebDav" Version="$(GearsConnectorsVersion)" />
+  </ItemGroup>
+  <ItemGroup Label="Others">
+    <PackageVersion Include="Yarp.ReverseProxy" Version="2.3.0" />
+    <!-- Sign-in with OpenID Connect identity providers (Authentication plan, AU3). -->
+    <PackageVersion Include="Microsoft.AspNetCore.Authentication.OpenIdConnect" Version="10.0.16" />
+    <!-- Sign-in with SAML 2.0 identity providers (Authentication plan, AU6). BSD-3-Clause; it needs IdentityModel 8.23. -->
+    <PackageVersion Include="ITfoxtec.Identity.Saml2" Version="4.23.1" />
+    <PackageVersion Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
+  </ItemGroup>
+  <ItemGroup Label="Tests">
+    <!-- What the CLI uses, at its versions. -->
+    <PackageVersion Include="CliWrap" Version="3.12.0" />
+    <PackageVersion Include="Ternary.Cmd" Version="10.0.6" />
+    <PackageVersion Include="Microsoft.AspNetCore.Mvc.Testing" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.13.0" />
+    <PackageVersion Include="Testcontainers" Version="4.17.0" />
+    <PackageVersion Include="xunit.v3" Version="4.0.4" />
+    <PackageVersion Include="xunit.runner.visualstudio" Version="4.0.2" />
+  </ItemGroup>
+</Project>

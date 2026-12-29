@@ -1,0 +1,60 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <!-- An S3-compatible server (RustFS) for the connectors exit test. -->
+    <PackageReference Include="Testcontainers" />
+    <PackageReference Include="xunit.v3" />
+    <PackageReference Include="xunit.runner.visualstudio">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\Gears.Server.csproj" />
+  </ItemGroup>
+
+  <!--
+    The CLI, whose commands the tests run in this process: it's published as a tool, so its assembly
+    is taken from the package. And the connectors the tests install, as packages only: Fakes/ has copies of
+    the fake services from those connectors' repositories (Testing/).
+  -->
+  <PropertyGroup>
+    <GearsPackages>$([MSBuild]::EnsureTrailingSlash('$(NuGetPackageRoot)'))</GearsPackages>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageDownload Include="Gears.Cli" Version="[$(GearsCliVersion)]" />
+    <Reference Include="gears" HintPath="$(GearsPackages)gears.cli/$(GearsCliVersion)/tools/net10.0/any/gears.dll" />
+    <PackageReference Include="CliWrap" />
+    <PackageReference Include="Ternary.Cmd" />
+    <PackageDownload Include="Gears.Connectors.Box" Version="[$(GearsConnectorsVersion)]" />
+    <PackageDownload Include="Gears.Connectors.Dropbox" Version="[$(GearsConnectorsVersion)]" />
+    <PackageDownload Include="Gears.Connectors.GoogleDrive" Version="[$(GearsConnectorsVersion)]" />
+    <PackageDownload Include="Gears.Connectors.Microsoft365" Version="[$(GearsConnectorsVersion)]" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <AssemblyMetadata Include="Repository" Value="$(MSBuildThisFileDirectory)../.." />
+    <AssemblyMetadata Include="Packages" Value="$(GearsPackages)" />
+    <AssemblyMetadata Include="ConnectorsVersion" Value="$(GearsConnectorsVersion)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Integration tests build and run real projects: four at a time keeps the machine usable. -->
+    <Content Include="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>
