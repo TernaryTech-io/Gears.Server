@@ -1,0 +1,15 @@
+# Only the sources go into the image's build: no build output, local data, Studio or tests.
+**/bin/
+**/obj/
+.git
+.gitea/
+.github/
+.vs/
+**/*.user
+.env
+artifacts/
+data/
+eng/release.sh
+tests/
+wwwroot/
+Dockerfile
