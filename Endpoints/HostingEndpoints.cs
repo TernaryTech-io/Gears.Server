@@ -224,6 +224,9 @@ internal static class AppProxy
             new Transformer(target, caller.Who, caller.Role, Groups(context, caller, environment)));
         if (error != ForwarderError.None && !context.Response.HasStarted)
             throw new GearsException(GearsError.Unavailable, $"The {environment} app didn't answer.");
+        // The app writes API data sources' tables itself: what the server read of them is old now.
+        if (error == ForwarderError.None && !read)
+            context.RequestServices.GetRequiredService<Connectors.EnvironmentTables>().Forget(caller.Project, environment);
         // Record changed: a write the app took starts the workflows listening for it, in the background.
         if (error == ForwarderError.None && context.Response.StatusCode is >= 200 and < 300 && call is { Operation: not (ApiOperation.Read or ApiOperation.None) } written
             && written.Relation is null)

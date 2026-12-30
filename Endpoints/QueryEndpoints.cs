@@ -1,5 +1,6 @@
 using Gears.Data;
 using Gears.Data.Query;
+using Gears.Modeling;
 using Gears.Projects;
 using Gears.Querying;
 using Gears.Records;
@@ -55,7 +56,8 @@ internal static class QueryEndpoints
                     dialect = QuerySchema.DialectOf(provider),
                     language = "sql",
                     canWrite = false,
-                    canRaw = access.Role is ProjectRole.Owner or ProjectRole.Builder,
+                    // A spreadsheet's sheets have no query language.
+                    canRaw = access.Role is ProjectRole.Owner or ProjectRole.Builder && !ExternalDataSources.IsApi(provider),
                     sources = DatabaseReads.Schema(source).Select(s => new
                     {
                         s.Name,

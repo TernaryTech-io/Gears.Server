@@ -106,7 +106,7 @@ public class ExtractTests
                         }
                     },
                     new { id = "validate", type = "Validate" },
-                    new { id = "later", type = "ExternalApi" }
+                    new { id = "later", type = "DeleteFile" }
                 },
                 connections = new[]
                 {

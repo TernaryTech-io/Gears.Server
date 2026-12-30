@@ -180,7 +180,7 @@ internal static partial class WorkerEndpoints
             Results.Ok(new AppLogDto(hosts.Logs(Access(projects, context, id, ProjectRole.Builder).Project, HostingEndpoints.Kind(kind), after ?? 0, HostedPart.Worker, workerId))));
         // The node types: an environment's commit's (Development's by default), as its Worker was built.
         var nodes = api.MapGroup("/projects/{id}/nodes").RequireAuthorization();
-        nodes.MapGet("", async (string id, string? environment, ProjectService projects, NodeCatalogs catalogs, EnvironmentService environments, HttpContext context,
+        nodes.MapGet("", async (string id, string? environment, ProjectService projects, NodeCatalogs catalogs, Connectors.ServerConnectors server, EnvironmentService environments, HttpContext context,
             CancellationToken token) =>
         {
             var access = Access(projects, context, id, ProjectRole.Viewer);
@@ -189,7 +189,13 @@ internal static partial class WorkerEndpoints
             // pipelines' checks are from the last Worker build, when there was one.
             var palette = await catalogs.PaletteAsync(access.Project, kind, environments.Info(access.Project, kind).AppliedCommit, token);
             var catalog = palette.Catalog;
-            return Results.Ok(new NodeCatalogDto(palette.Commit, catalog is not null, catalog?.Described, palette.NodeTypes, catalog?.Pipelines ?? [], catalog?.Unreadable ?? [],
+            // The installed connectors' that the server runs itself, for workflows (whether or not a Worker was built with them yet).
+            var onServer = server.NodeTypes(access.Project, kind).Types.Where(t => !t.WorkerOnly && Automation.NodeHost.Standard.Find(t.Key) is null)
+                .Select(t => NodeTypeInfo.From(t) with { OnServer = true }).ToList();
+            bool Same(NodeTypeInfo a, NodeTypeInfo b) => string.Equals(a.Key, b.Key, StringComparison.OrdinalIgnoreCase);
+            IReadOnlyList<NodeTypeInfo> types = [.. palette.NodeTypes.Select(t => onServer.Any(s => Same(s, t)) ? t with { OnServer = true } : t),
+                .. onServer.Where(s => !palette.NodeTypes.Any(t => Same(s, t)))];
+            return Results.Ok(new NodeCatalogDto(palette.Commit, catalog is not null, catalog?.Described, types, catalog?.Pipelines ?? [], catalog?.Unreadable ?? [],
                 catalog?.Commit, palette.Packages, palette.Complete));
         });
         nodes.MapPost("/refresh", async (string id, ProjectService projects, NodeCatalogs catalogs, HttpContext context) =>

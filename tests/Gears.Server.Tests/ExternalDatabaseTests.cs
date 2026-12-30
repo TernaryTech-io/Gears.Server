@@ -88,7 +88,7 @@ public class ExternalDatabaseTests
                             }
                         }
                     },
-                    new { id = "later", type = "ExternalApi", settings = (object)new { } }
+                    new { id = "later", type = "DeleteFile", settings = (object)new { } }
                 },
                 connections = new[] { new { from = "read", output = "CrmAccount", to = "later" } }
             }
