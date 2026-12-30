@@ -251,6 +251,8 @@ public sealed partial class FakeGoogleDrive : HttpMessageHandler
             return StartUpload(request, Live(path["/upload/drive/v3/files/".Length..]).Id, body);
         if (path.StartsWith("/upload/session/", StringComparison.Ordinal))
             return Session(request, int.Parse(path["/upload/session/".Length..]), body);
+        if (path.StartsWith("/v4/spreadsheets/", StringComparison.Ordinal))
+            return Spreadsheets(method, path, query, body);
         var file = FilePath().Match(path);
         if (file.Success)
         {
@@ -303,7 +305,12 @@ public sealed partial class FakeGoogleDrive : HttpMessageHandler
         var terms = (query["q"] ?? "").Split(" and ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         IEnumerable<FakeDriveFile> files = _files.Values.Where(f => f.Parents.Count > 0);
         var driveId = query["driveId"];
-        files = query["corpora"] == "drive" ? files.Where(f => f.DriveId == driveId) : files.Where(f => f.DriveId is null);
+        files = query["corpora"] switch
+        {
+            "drive" => files.Where(f => f.DriveId == driveId),
+            "allDrives" => files,
+            _ => files.Where(f => f.DriveId is null)
+        };
         foreach (var term in terms)
             files = files.Where(Matches(term));
         files = (query["orderBy"] ?? "") switch
@@ -351,6 +358,8 @@ public sealed partial class FakeGoogleDrive : HttpMessageHandler
     private FakeDriveFile CreateFile(JsonObject metadata, byte[]? content, string? contentType = null)
     {
         var parent = (metadata["parents"] as JsonArray)?.FirstOrDefault()?.GetValue<string>() ?? MyDriveRoot;
+        if (parent == "root")
+            parent = MyDriveRoot;
         var folder = Live(parent);
         if (!folder.IsFolder)
             throw new FakeDriveError(HttpStatusCode.BadRequest, "invalidParent", $"{parent} isn't a folder.");

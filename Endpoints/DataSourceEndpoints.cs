@@ -134,42 +134,53 @@ internal static class DataSourceEndpoints
         // A Database Data Source's connection, tried from Gears' server: the wizard's before it's
         // saved, or the environment's from its Vault (Builders, who can read the Vault anyway).
         project.MapPost("/environments/{kind}/data-sources/test-connection", async (string id, string kind, ConnectionTestRequest request,
-            ProjectService projects, ProjectVault vault, Connectors.DatabaseResolver resolver, Querying.QueryRunner runner, HttpContext context, CancellationToken token) =>
+            ProjectService projects, ProjectVault vault, Connectors.DatabaseResolver resolver, Querying.QueryRunner runner, Connectors.EnvironmentTables tables,
+            HttpContext context, CancellationToken token) =>
         {
             var access = Access(projects, context, id, ProjectRole.Builder);
             var connection = await ConnectionAsync(access, kind, vault, resolver, request.Provider, request.ConnectionString, request.Secret, request.Connector,
                 request.Settings, request.Credential, token);
-            return Results.Ok(await runner.TestConnectionAsync(request.Provider, connection, token));
+            return Results.Ok(ExternalDataSources.IsApi(request.Provider) ? await tables.TestAsync(access.Project, Kind(kind), connection, token)
+                : await runner.TestConnectionAsync(request.Provider, connection, token));
         });
 
-        // A database's tables and views, then models for those picked (Builders; nothing is saved:
+        // A database's tables and views (or a spreadsheet's sheets), then models for those picked (Builders; nothing is saved:
         // the models go to the Models draft). Read live from the environment's connection.
         project.MapPost("/environments/{kind}/data-sources/schema", async (string id, string kind, ConnectionTestRequest request,
-            ProjectService projects, ProjectVault vault, Connectors.DatabaseResolver resolver, HttpContext context, CancellationToken token) =>
+            ProjectService projects, ProjectVault vault, Connectors.DatabaseResolver resolver, Connectors.EnvironmentTables tables, HttpContext context,
+            CancellationToken token) =>
         {
             var access = Access(projects, context, id, ProjectRole.Builder);
             var connection = await ConnectionAsync(access, kind, vault, resolver, request.Provider, request.ConnectionString, request.Secret, request.Connector,
                 request.Settings, request.Credential, token);
+            if (ExternalDataSources.IsApi(request.Provider))
+                return Results.Ok(await Modeling.Import.TableSchemaReader.TablesAsync(tables.Client(access.Project, Kind(kind), connection), token));
             return Results.Ok(await Task.Run(() => Modeling.Import.DatabaseSchemaReader.Tables(request.Provider, connection), token));
         });
 
         project.MapPost("/environments/{kind}/data-sources/schema/models", async (string id, string kind, SchemaModelsRequest request,
-            ProjectService projects, ProjectVault vault, Connectors.DatabaseResolver resolver, HttpContext context, CancellationToken token) =>
+            ProjectService projects, ProjectVault vault, Connectors.DatabaseResolver resolver, Connectors.EnvironmentTables tables, HttpContext context,
+            CancellationToken token) =>
         {
             var access = Access(projects, context, id, ProjectRole.Builder);
             var connection = await ConnectionAsync(access, kind, vault, resolver, request.Provider, request.ConnectionString, request.Secret, request.Connector,
                 request.Settings, request.Credential, token);
+            if (ExternalDataSources.IsApi(request.Provider))
+                return Results.Ok(await Modeling.Import.TableSchemaReader.ModelsAsync(tables.Client(access.Project, Kind(kind), connection), request.Tables ?? [], request.Taken, token));
             return Results.Ok(await Task.Run(() => Modeling.Import.DatabaseSchemaReader.Models(request.Provider, connection, request.Tables ?? [],
                 request.Taken, request.Existing), token));
         });
 
         // Check again: the models compared with the live schema, and updated (nothing is saved).
         project.MapPost("/environments/{kind}/data-sources/schema/check", async (string id, string kind, SchemaCheckRequest request,
-            ProjectService projects, ProjectVault vault, Connectors.DatabaseResolver resolver, HttpContext context, CancellationToken token) =>
+            ProjectService projects, ProjectVault vault, Connectors.DatabaseResolver resolver, Connectors.EnvironmentTables tables, HttpContext context,
+            CancellationToken token) =>
         {
             var access = Access(projects, context, id, ProjectRole.Builder);
             var connection = await ConnectionAsync(access, kind, vault, resolver, request.Provider, request.ConnectionString, request.Secret, request.Connector,
                 request.Settings, request.Credential, token);
+            if (ExternalDataSources.IsApi(request.Provider))
+                return Results.Ok(await Modeling.Import.TableSchemaReader.CheckAsync(tables.Client(access.Project, Kind(kind), connection), request.Models ?? [], token));
             return Results.Ok(await Task.Run(() => Modeling.Import.DatabaseSchemaReader.Check(request.Provider, connection, request.Models ?? []), token));
         });
 
@@ -195,7 +206,7 @@ internal static class DataSourceEndpoints
         });
 
         project.MapPut("/environments/{kind}/data-sources/connection/{secret}", (string id, string kind, string secret, DatabaseLocationRequest request,
-            ProjectService projects, ProjectVault vault, Connectors.DatabaseResolver resolver, HttpContext context) =>
+            ProjectService projects, ProjectVault vault, Connectors.DatabaseResolver resolver, Connectors.EnvironmentTables tables, HttpContext context) =>
         {
             var access = Access(projects, context, id, ProjectRole.Builder);
             if (!Connectors.DatabaseLocation.IsKind(request.Connector?.Trim()))
@@ -203,6 +214,7 @@ internal static class DataSourceEndpoints
             var settings = request.Settings ?? [];
             vault.Set(access.Project, context.CurrentUser(), Kind(kind), secret, request.Description, Connectors.DatabaseLocation.Write(request.Connector.Trim(), settings));
             resolver.Forget();
+            tables.Forget(access.Project, Kind(kind));
             return Results.Ok(new DatabaseLocationView(secret, request.Connector.Trim(), settings));
         });
 
@@ -258,7 +270,12 @@ internal static class DataSourceEndpoints
         DataSourceProvider provider, string? connection, string? secret, string? connector, System.Text.Json.Nodes.JsonObject? settings, string? credential,
         CancellationToken token)
     {
-        if (!ExternalDataSources.DatabaseProviders.Contains(provider))
+        if (ExternalDataSources.IsApi(provider))
+        {
+            if (string.IsNullOrWhiteSpace(connector))
+                throw new GearsException(GearsError.Validation, "Pick the connector the API is reached with.");
+        }
+        else if (!ExternalDataSources.DatabaseProviders.Contains(provider))
             throw new GearsException(GearsError.Validation, $"Gears connects to {ExternalDataSources.ProviderNames} databases, not {ExternalDataSources.ProviderName(provider)}.");
         if (!string.IsNullOrWhiteSpace(connector))
         {
