@@ -153,6 +153,73 @@ public class WebHookTests
         Assert.Equal(["Web hook orders", "Web hook orders"], runs.EnumerateArray().Select(r => r.GetProperty("trigger").GetString()));
         Assert.All(runs.EnumerateArray(), r => Assert.Equal("development", r.GetProperty("environment").GetString()));
     }
+
+    [Fact]
+    public async Task A_caller_gets_a_page_a_redirect_or_nothing_and_no_word_of_the_vault()
+    {
+        using var app = new GearsApp(Edition.Enterprise);
+        var owner = await app.ActivateAsync();
+        var id = (await Ok<JsonElement>(await owner.PostAsJsonAsync("/api/projects", new { name = "Shop Replies", provider = "Sqlite" }, Json))).GetProperty("id").GetString()!;
+        await SaveModelAsync(owner, id, new { models = new[] { new { name = "Order", properties = new[] { new { name = "Number", type = "String", maxLength = 20 } } } } });
+        await Ok<JsonElement>(await owner.PutAsJsonAsync($"/api/projects/{id}/environments/development/vault/StripeSecret",
+            new { description = "Stripe's signing secret", value = "whsec_test" }, Json));
+        var project = app.Services.GetRequiredService<IDataSourceProvider<IGearsRecord, Key>>().Find<GearsProject>(q => q.ToList()).Single(p => p.Id.ToString() == id);
+        var stub = app.Services.GetRequiredService<ProjectService>().AppStub(project);
+        var caller = app.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        Task<JsonElement> Save(string name, object hook, object? respond = null) => SaveAsync(owner, id, name, hook, respond);
+        Task<HttpResponseMessage> Call(string path, string body = "{\"name\":\"<Ann>\"}", string? stripe = null)
+        {
+            var request = new HttpRequestMessage(HttpMethod.Post, $"/hooks/development/{stub}/{path}") { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+            if (stripe is not null) request.Headers.Add("Stripe-Signature", stripe);
+            return caller.SendAsync(request);
+        }
+
+        // A page: sent as it's written, and kept from the Studio's own origin.
+        await Save("page", new { path = "page", reply = "respondNode" }, new { respondsWith = "text", contentType = "text/html", body = "<h1>Hi {{ body.name }}</h1>" });
+        var page = await Call("page");
+        Assert.Equal((HttpStatusCode.OK, "text/html", "<h1>Hi <Ann></h1>"), (page.StatusCode, page.Content.Headers.ContentType!.MediaType, await page.Content.ReadAsStringAsync()));
+        Assert.Equal(("sandbox allow-forms", "nosniff"), (page.Headers.GetValues("Content-Security-Policy").Single(), page.Headers.GetValues("X-Content-Type-Options").Single()));
+
+        await Save("go", new { path = "go", reply = "respondNode" }, new { respondsWith = "redirect", address = "https://shop.example.com/?q={{ body.name }}", redirectCode = 303 });
+        var go = await Call("go");
+        Assert.Equal((HttpStatusCode.SeeOther, "https://shop.example.com/?q=%3CAnn%3E", ""), (go.StatusCode, go.Headers.Location!.AbsoluteUri, await go.Content.ReadAsStringAsync()));
+
+        await Save("quiet", new { path = "quiet", reply = "respondNode" }, new { respondsWith = "noData" });
+        Assert.Equal((HttpStatusCode.NoContent, ""), ((await Call("quiet")).StatusCode, await (await Call("quiet")).Content.ReadAsStringAsync()));
+        // A status that can't have a body, with one written.
+        await Save("unchanged", new { path = "unchanged", reply = "respondNode" }, new { status = 204, body = "Hi" });
+        Assert.Equal(HttpStatusCode.NoContent, (await Call("unchanged")).StatusCode);
+
+        // Stripe's signature, and one that's too old.
+        await Save("stripe", new { path = "stripe", check = "signature", signature = "stripe", secret = "StripeSecret" });
+        string Sign(DateTimeOffset at, string body) => $"t={at.ToUnixTimeSeconds()},v1=" + Convert.ToHexStringLower(
+            HMACSHA256.HashData(Encoding.UTF8.GetBytes("whsec_test"), Encoding.UTF8.GetBytes($"{at.ToUnixTimeSeconds()}.{body}")));
+        Assert.Equal(HttpStatusCode.OK, (await Call("stripe", "{}", Sign(DateTimeOffset.UtcNow, "{}"))).StatusCode);
+        await Problem(await Call("stripe", "{}", Sign(DateTimeOffset.UtcNow.AddMinutes(-10), "{}")), 401, "unauthorized");
+        await Problem(await Call("stripe", "{}"), 401, "unauthorized");
+
+        // A secret the Vault doesn't have, or none named: refused, without saying so to the caller. The Studio says it.
+        await Save("lost", new { path = "lost", check = "secret", secret = "NoSuchSecret" });
+        var lost = await Call("lost");
+        Assert.DoesNotContain("NoSuchSecret", await lost.Content.ReadAsStringAsync());
+        await Problem(lost, 401, "unauthorized");
+        var unnamed = await Save("unnamed", new { path = "unnamed", check = "signature" });
+        await Problem(await Call("unnamed"), 401, "unauthorized");
+        Assert.Contains(unnamed.GetProperty("issues").EnumerateArray(), i => i.GetProperty("path").GetString() == "nodes[hook].settings.secret");
+    }
+
+    /// <summary>Saves a workflow with a Web hook trigger, and a Respond node after it when it has settings.</summary>
+    private static async Task<JsonElement> SaveAsync(HttpClient owner, string id, string name, object hook, object? respond)
+        => await Ok<JsonElement>(await owner.PostAsJsonAsync($"/api/projects/{id}/workflows", new
+        {
+            workflow = new
+            {
+                name,
+                nodes = respond is null ? new object[] { new { id = "hook", type = "WebHookTrigger", settings = hook } }
+                    : [new { id = "hook", type = "WebHookTrigger", settings = hook }, new { id = "reply", type = "Respond", settings = respond }],
+                connections = respond is null ? Array.Empty<object>() : [new { from = "hook", output = "Success", to = "reply" }]
+            }
+        }, Json));
 }
 
 /// <summary>

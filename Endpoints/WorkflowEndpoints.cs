@@ -104,11 +104,14 @@ internal static class WorkflowEndpoints
                 request.Headers.ToDictionary(h => h.Key, h => h.Value.ToString(), StringComparer.OrdinalIgnoreCase),
                 request.Query.ToDictionary(q => q.Key, q => q.Value.ToString()), body.ToArray(), request.ContentType);
             var answer = await hooks.CallAsync(project, HostingEndpoints.Kind(environment), path ?? string.Empty, call, token);
-            if (answer.Body is null)
-                return Results.StatusCode(answer.Status);
-            var text = answer.Body is JsonValue value && value.TryGetValue<string>(out var plain) && !answer.ContentType.Contains("json", StringComparison.OrdinalIgnoreCase)
-                ? plain : answer.Body.ToJsonString();
-            return Results.Text(text, answer.ContentType, System.Text.Encoding.UTF8, answer.Status);
+            // It's sent from the Studio's own address, and may hold what a caller sent: a page in it runs no
+            // scripts and isn't of this origin, so it can't act as whoever is signed in here.
+            var headers = context.Response.Headers;
+            headers.ContentSecurityPolicy = "sandbox allow-forms";
+            headers.XContentTypeOptions = "nosniff";
+            if (answer.Location is not null)
+                headers.Location = answer.Location;
+            return answer.Text is { } text ? Results.Text(text, answer.ContentType, System.Text.Encoding.UTF8, answer.Status) : Results.StatusCode(answer.Status);
         }).AllowAnonymous();
         return app;
     }
