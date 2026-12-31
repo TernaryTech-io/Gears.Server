@@ -4,7 +4,7 @@
     <GearsCoreVersion>0.2.6</GearsCoreVersion>
     <GearsConnectorsVersion>0.1.4</GearsConnectorsVersion>
     <!-- The templates new projects are created from. -->
-    <GearsTemplatesVersion>0.1.1</GearsTemplatesVersion>
+    <GearsTemplatesVersion>0.1.2</GearsTemplatesVersion>
     <!-- The tests run the CLI's commands against the server. -->
     <GearsCliVersion>0.1.1</GearsCliVersion>
   </PropertyGroup>
