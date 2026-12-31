@@ -98,6 +98,44 @@ public class WebHookTests
         Assert.False(echoed.GetProperty("headers").TryGetProperty("authorization", out _));
         await Problem(await caller.SendAsync(Signed("sha256=" + new string('0', 64))), 401, "unauthorized");
 
+        // A secret in a header (its own, or the one the trigger names) isn't in the run's values: neither answered, nor kept with the run.
+        foreach (var (path, header) in new[] { ("quiet", (string?)null), ("quiet-named", "X-Shop-Key") })
+        {
+            await Ok<JsonElement>(await owner.PostAsJsonAsync($"/api/projects/{id}/workflows", new
+            {
+                workflow = new
+                {
+                    name = path,
+                    nodes = new object[] { new { id = "hook", type = "WebHookTrigger", settings = (object)new { path, check = "secret", secret = "HookSecret", header } } },
+                    connections = Array.Empty<object>()
+                }
+            }, Json));
+            var request = Call(path, new { Amount = 5 }, null);
+            request.Headers.Add(header ?? "X-Gears-Secret", "s3cret-for-tests");
+            request.Headers.Add("X-Order", "A-1");
+            var answer = await Ok<JsonElement>(await caller.SendAsync(request));
+            Assert.Equal("A-1", answer.GetProperty("headers").GetProperty("x-order").GetString());
+            Assert.DoesNotContain("s3cret-for-tests", answer.GetRawText());
+            var kept = Assert.Single((await Ok<JsonElement>(await owner.GetAsync($"/api/projects/{id}/workflows/runs?workflow={path}"))).EnumerateArray());
+            Assert.DoesNotContain("s3cret-for-tests", await owner.GetStringAsync($"/api/projects/{id}/workflows/runs/{kept.GetProperty("id").GetString()}"));
+        }
+
+        // JSON written in a Respond node is answered as JSON, with no expression needed.
+        await Ok<JsonElement>(await owner.PostAsJsonAsync($"/api/projects/{id}/workflows", new
+        {
+            workflow = new
+            {
+                name = "fixed",
+                nodes = new object[]
+                {
+                    new { id = "hook", type = "WebHookTrigger", settings = (object)new { path = "fixed", reply = "respondNode" } },
+                    new { id = "reply", type = "Respond", settings = (object)new { body = "{ \"ok\": true }" } }
+                },
+                connections = new[] { new { from = "hook", output = "Success", to = "reply" } }
+            }
+        }, Json));
+        Assert.True((await Ok<JsonElement>(await caller.SendAsync(Call("fixed", new { }, null)))).GetProperty("ok").GetBoolean());
+
         // At once: 202, and the run goes on; each call is kept as a run, by its trigger.
         await Ok<JsonElement>(await owner.PostAsJsonAsync($"/api/projects/{id}/workflows", new
         {
