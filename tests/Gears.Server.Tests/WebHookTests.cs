@@ -517,3 +517,107 @@ public class WebHookEnvironmentTests
         Assert.All(runs.EnumerateArray(), r => Assert.Equal("testing", r.GetProperty("environment").GetString()));
     }
 }
+
+/// <summary>
+/// Workflow-Builder-Plan phase 6: a Builder listens for a test call, and the next one to the address
+/// it gives runs the workflow as it's drawn, unsaved, with its real answer.
+/// </summary>
+public class WebHookListenTests
+{
+    [Fact]
+    public async Task A_test_call_runs_the_workflow_as_its_drawn()
+    {
+        using var app = new GearsApp(Edition.Enterprise);
+        var owner = await app.ActivateAsync();
+        var id = (await Ok<JsonElement>(await owner.PostAsJsonAsync("/api/projects", new { name = "Trial Hooks", provider = "Sqlite" }, Json))).GetProperty("id").GetString()!;
+        await SaveModelAsync(owner, id, new { models = new[] { new { name = "Order", properties = new[] { new { name = "Number", type = "String", maxLength = 20 } } } } });
+        await Ok<JsonElement>(await owner.PutAsJsonAsync($"/api/projects/{id}/environments/development/vault/HookSecret",
+            new { description = "The shop's hook secret", value = "s3cret-for-tests" }, Json));
+        var project = app.Services.GetRequiredService<IDataSourceProvider<IGearsRecord, Key>>().Find<GearsProject>(q => q.ToList()).Single(p => p.Id.ToString() == id);
+        var stub = app.Services.GetRequiredService<ProjectService>().AppStub(project);
+        var caller = app.CreateClient();
+        var listen = $"/api/projects/{id}/workflows/listen";
+
+        object Orders(string answer, string reply = "respondNode") => new
+        {
+            name = "orders",
+            nodes = new object[]
+            {
+                new { id = "hook", type = "WebHookTrigger", settings = (object)new { path = "orders", check = "secret", secret = "HookSecret", reply } },
+                new { id = "answer", type = "Respond", settings = (object)new { status = 201, body = answer } }
+            },
+            connections = new[] { new { from = "hook", output = "Success", to = "answer" } }
+        };
+        async Task<string> Listen(object workflow) => (await Ok<JsonElement>(await owner.PostAsJsonAsync(listen, new { workflow, node = "hook" }, Json))).GetProperty("token").GetString()!;
+        async Task<JsonElement> Now(string token) => await Ok<JsonElement>(await owner.GetAsync($"{listen}/{token}"));
+        HttpRequestMessage Call(string address, string? secret = "s3cret-for-tests", HttpMethod? method = null)
+        {
+            var request = new HttpRequestMessage(method ?? HttpMethod.Post, address) { Content = new StringContent("""{"number": "N-1"}""", Encoding.UTF8, "application/json") };
+            if (secret is not null)
+                request.Headers.Add("X-Gears-Secret", secret);
+            return request;
+        }
+
+        // The saved one answers with something else than the one drawn.
+        await Ok<JsonElement>(await owner.PostAsJsonAsync($"/api/projects/{id}/workflows", new { workflow = Orders("{{ 'saved' }}") }, Json));
+        var token = await Listen(Orders("{{ 'drawn ' + body.number }}"));
+        var waiting = await Now(token);
+        Assert.Equal(("Listening", "orders"), (waiting.GetProperty("state").GetString(), waiting.GetProperty("path").GetString()));
+
+        // What the trigger refuses isn't the call listened for, and who listens is told why.
+        await Problem(await caller.SendAsync(Call($"/hooks-test/{token}/orders", "wrong")), 401, "unauthorized");
+        await Problem(await caller.SendAsync(Call($"/hooks-test/{token}/orders", method: HttpMethod.Put)), 404, "not_found");
+        await Problem(await caller.SendAsync(Call($"/hooks-test/{token}/returns")), 404, "not_found");
+        await Problem(await caller.SendAsync(Call("/hooks-test/0123456789abcdef/orders")), 404, "not_found");
+        waiting = await Now(token);
+        Assert.Equal("Listening", waiting.GetProperty("state").GetString());
+        Assert.Equal(3, waiting.GetProperty("refused").GetArrayLength());
+        Assert.Contains("returns", waiting.GetProperty("refused")[2].GetProperty("reason").GetString());
+
+        // The real address goes on running what's saved.
+        var real = await caller.SendAsync(Call($"/hooks/development/{stub}/orders"));
+        Assert.Equal((HttpStatusCode.Created, "saved"), (real.StatusCode, await Said(real)));
+        Assert.Equal("Listening", (await Now(token)).GetProperty("state").GetString());
+
+        // One call: its answer, what it sent (without the secret), and its run.
+        var answer = await caller.SendAsync(Call($"/hooks-test/{token}/orders?from=till"));
+        Assert.Equal((HttpStatusCode.Created, "drawn N-1"), (answer.StatusCode, await Said(answer)));
+        Assert.Contains("sandbox", answer.Headers.GetValues("Content-Security-Policy").Single());
+        await Problem(await caller.SendAsync(Call($"/hooks-test/{token}/orders")), 404, "not_found");
+        var done = await Now(token);
+        Assert.Equal(("Done", 201), (done.GetProperty("state").GetString(), done.GetProperty("status").GetInt32()));
+        var values = done.GetProperty("values");
+        Assert.Equal(("N-1", "till", "POST"), (values.GetProperty("body").GetProperty("number").GetString(),
+            values.GetProperty("query").GetProperty("from").GetString(), values.GetProperty("method").GetString()));
+        Assert.DoesNotContain("s3cret-for-tests", done.GetRawText());
+        var run = done.GetProperty("run");
+        Assert.Equal(("Completed", "development", "Web hook orders (test)"), (run.GetProperty("status").GetString(), run.GetProperty("environment").GetString(), run.GetProperty("trigger").GetString()));
+        Assert.Equal(["hook", "answer"], run.GetProperty("trace").EnumerateArray().Select(s => s.GetProperty("node").GetString()));
+
+        // Answered at once: the run is told of when it's over.
+        token = await Listen(Orders("{{ 'unread' }}", "atOnce"));
+        Assert.Equal(HttpStatusCode.Accepted, (await caller.SendAsync(Call($"/hooks-test/{token}/orders"))).StatusCode);
+        for (var i = 0; i < 50 && (await Now(token)).GetProperty("state").GetString() == "Running"; i++)
+            await Task.Delay(100);
+        done = await Now(token);
+        Assert.Equal(("Done", 202, "Completed"), (done.GetProperty("state").GetString(), done.GetProperty("status").GetInt32(), done.GetProperty("run").GetProperty("status").GetString()));
+
+        // Stopped, nothing listens there. A workflow that can't run isn't listened for.
+        token = await Listen(Orders("{{ 1 }}"));
+        Assert.Equal(HttpStatusCode.NoContent, (await owner.DeleteAsync($"{listen}/{token}")).StatusCode);
+        await Problem(await caller.SendAsync(Call($"/hooks-test/{token}/orders")), 404, "not_found");
+        await Problem(await owner.GetAsync($"{listen}/{token}"), 404, "not_found");
+        await Problem(await owner.PostAsJsonAsync(listen, new { workflow = Orders("{{ 1 }}"), node = "answer" }, Json), 400, "validation");
+        await Problem(await owner.PostAsJsonAsync(listen, new
+        {
+            workflow = new { name = "orders", nodes = new object[] { new { id = "hook", type = "WebHookTrigger", settings = new { } } }, connections = Array.Empty<object>() }, node = "hook"
+        }, Json), 400, "validation");
+        Assert.Equal(HttpStatusCode.Unauthorized, (await caller.PostAsJsonAsync(listen, new { workflow = Orders("{{ 1 }}"), node = "hook" }, Json)).StatusCode);
+
+        static async Task<string?> Said(HttpResponseMessage response)
+        {
+            var text = await response.Content.ReadAsStringAsync();
+            return text.StartsWith('"') ? JsonSerializer.Deserialize<string>(text) : text;
+        }
+    }
+}

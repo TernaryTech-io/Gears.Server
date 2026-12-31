@@ -58,6 +58,7 @@ What the server answers:
 | `/{environment}/api/{interface}/{model}` | The same apps' APIs, for Api Keys. |
 | `/docs/{environment}/{stub}/openapi.json` | API documentation a project has published (`.yaml` too). |
 | `/hooks/{environment}/{stub}/…` | Webhooks that start workflows. |
+| `/hooks-test/{token}/…` | One test call to a webhook that a Builder is listening on in the Studio. |
 | `/scim/v2` | Provisioning by identity providers. |
 | anything else | The Studio, when it's in `wwwroot`. |
 
