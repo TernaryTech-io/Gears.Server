@@ -92,6 +92,10 @@ public class PipelineEndpointTests
         Assert.Contains(standard.GetProperty("nodeTypes").EnumerateArray(),
             t => t.GetProperty("key").GetString() == "Map" && t.GetProperty("standard").GetBoolean() && t.GetProperty("kind").GetString() == "Transform");
 
+        // Each says where it's of use, which the canvas offers it by.
+        string? Usage(string key) => standard.GetProperty("nodeTypes").EnumerateArray().Single(t => t.GetProperty("key").GetString() == key).GetProperty("usage").GetString();
+        Assert.Equal(("Workflow", "Pipeline", "Any"), (Usage("WebHookTrigger"), Usage("Code"), Usage("ManualTrigger")));
+
         // With a catalog (as a Worker build leaves one), node types it lacks are reported, and saved.
         app.Services.GetRequiredService<IDataSourceProvider<IGearsRecord, Key>>().Insert(new GearsNodeCatalog
         {
