@@ -556,6 +556,29 @@ public class EngineSearchTests
         Assert.Equal(["acme-contract.pdf", "invoice-1.pdf"], Titles(await Search(owner, Files(null, linkedToAcme)), "Files").Order(StringComparer.Ordinal));
         Assert.Empty(Titles(await Search(owner, Files(null, [new { model = "Customer", filter = Where(Condition("Name", "Equals", "Bold Ltd")) }])), "Files"));
 
+        // The File search node (Workflow-Builder-Plan F1) runs the same search: the engine answers, by a value from its item.
+        async Task<(string? Message, List<string> Names)> NodeAsync(object find)
+        {
+            var step = await Ok<JsonElement>(await owner.PostAsJsonAsync($"/api/projects/{id}/workflows/run", new
+            {
+                workflow = new
+                {
+                    name = "find",
+                    nodes = new object[] { new { id = "start", type = "ManualTrigger" }, new { id = "find", type = "FileSearch", settings = (object)new { search = find } } },
+                    connections = new[] { new { from = "start", output = "Success", to = "find" } }
+                },
+                values = new { word = "acme", tag = "INVOICE" }
+            }, Json));
+            var trace = (await Ok<JsonElement>(await owner.GetAsync($"/api/projects/{id}/workflows/runs/{step.GetProperty("id").GetString()}"))).GetProperty("trace")
+                .EnumerateArray().Single(t => t.GetProperty("node").GetString() == "find");
+            return (trace.GetProperty("outcomes")[0].GetProperty("message").GetString(), [.. trace.GetProperty("items")[0].GetProperty("state").GetProperty("values").GetProperty("results")
+                .EnumerateArray().Select(f => f.GetProperty("name").GetString()!).Order(StringComparer.Ordinal)]);
+        }
+        var (byEngine, acmes) = await NodeAsync(new { text = "{{ word }}" });
+        Assert.Equal("2 files found by InMemory.", byEngine);
+        Assert.Equal(["acme-contract.pdf", "invoice-1.pdf"], acmes);
+        Assert.Equal(["invoice-1.pdf"], (await NodeAsync(new { criteria = new[] { new { field = "Tags", @operator = "Equals", value = "{{ tag }}" } } })).Names);
+
         // Access is the database's: a file category someone can't see gives none of its files.
         var outsider = await MemberAsync(app, owner, id, "outsider@example.com", "Editor");
         await Ok<JsonElement>(await owner.PutAsJsonAsync($"{env}/file-grants/Legal", new

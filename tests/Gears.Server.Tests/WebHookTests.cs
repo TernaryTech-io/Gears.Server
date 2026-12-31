@@ -346,6 +346,95 @@ public class WebHookTests
         Assert.Equal(3, (await FilesAsync()).Length);
     }
 
+    [Fact]
+    public async Task A_caller_searches_the_files_then_gets_one_by_its_id()
+    {
+        using var app = new GearsApp(Edition.Enterprise);
+        var owner = await app.ActivateAsync();
+        var id = (await Ok<JsonElement>(await owner.PostAsJsonAsync("/api/projects", new { name = "Shop Finds", provider = "Sqlite" }, Json))).GetProperty("id").GetString()!;
+        await SaveModelAsync(owner, id, new { models = new[] { new { name = "Customer", properties = new[] { new { name = "Name", type = "String", maxLength = 20 } } } } });
+        var project = app.Services.GetRequiredService<IDataSourceProvider<IGearsRecord, Key>>().Find<GearsProject>(q => q.ToList()).Single(p => p.Id.ToString() == id);
+        var stub = app.Services.GetRequiredService<ProjectService>().AppStub(project);
+        var caller = app.CreateClient();
+        foreach (var (name, tags) in new[] { ("invoice-7.pdf", "invoice,paid"), ("invoice-8.pdf", "invoice"), ("memo.txt", "") })
+            await Ok<JsonElement>(await owner.PostAsync($"/api/projects/{id}/environments/development/files?fileName={name}&tags={tags}", new ByteArrayContent(Encoding.UTF8.GetBytes(name))));
+        async Task<JsonElement> SaveFlowAsync(string name, object hook, params (string Id, string Type, object Settings)[] steps)
+            => await Ok<JsonElement>(await owner.PostAsJsonAsync($"/api/projects/{id}/workflows", new
+            {
+                workflow = new
+                {
+                    name,
+                    nodes = new object[] { new { id = "hook", type = "WebHookTrigger", settings = hook } }.Concat(steps.Select(s => (object)new { id = s.Id, type = s.Type, settings = s.Settings })).ToArray(),
+                    connections = steps.Select((s, i) => new { from = i == 0 ? "hook" : steps[i - 1].Id, output = "Success", to = s.Id }).ToArray()
+                }
+            }, Json));
+
+        // The list is the answer, just as it is. With no authentication, the trigger is warned about.
+        var saved = await SaveFlowAsync("find", new { path = "find", method = "get" }, ("search", "FileSearch", new
+        {
+            search = new
+            {
+                criteria = new object[] { new { field = "FileName", @operator = "Contains", value = "{{ query.number }}" }, new { field = "Tags", @operator = "Equals", value = "invoice" } },
+                sort = new { field = "FileName", descending = true }
+            }
+        }));
+        var warning = Assert.Single(saved.GetProperty("issues").EnumerateArray());
+        Assert.Equal(("nodes[hook].settings.check", "Warning"), (warning.GetProperty("path").GetString(), warning.GetProperty("severity").GetString()));
+        async Task<JsonElement> Find(string query) => await Ok<JsonElement>(await caller.GetAsync($"/hooks/development/{stub}/find?{query}"));
+        var one = await Find("number=7");
+        Assert.Equal(["count", "results"], one.EnumerateObject().Select(p => p.Name));
+        var file = Assert.Single(one.GetProperty("results").EnumerateArray());
+        Assert.Equal((1, "invoice-7.pdf", 13, "App files", "application/pdf"), (one.GetProperty("count").GetInt32(), file.GetProperty("name").GetString(), file.GetProperty("size").GetInt32(),
+            file.GetProperty("storage").GetString(), file.GetProperty("mimeType").GetString()));
+        Assert.Equal(["id", "name", "size", "storage", "mimeType"], file.EnumerateObject().Select(p => p.Name));
+        Assert.Equal(["invoice-8.pdf", "invoice-7.pdf"], (await Find("number=invoice")).GetProperty("results").EnumerateArray().Select(f => f.GetProperty("name").GetString()));
+        Assert.Equal("""{"count":0,"results":[]}""", (await Find("number=nothing")).GetRawText());
+
+        // A value left out finds nothing, rather than every invoice.
+        const string noValue = "Name has no value to search by, so nothing was searched. Give it one, or remove it.";
+        async Task<JsonElement> Fails(string path)
+        {
+            var answer = await caller.GetAsync($"/hooks/development/{stub}/{path}");
+            Assert.Equal(HttpStatusCode.InternalServerError, answer.StatusCode);
+            return await answer.Content.ReadFromJsonAsync<JsonElement>();
+        }
+        var blank = await Fails("find");
+        Assert.Equal(["error", "runId"], blank.EnumerateObject().Select(p => p.Name));
+        Assert.Equal(noValue, blank.GetProperty("error").GetString());
+        var failed = (await Ok<JsonElement>(await owner.GetAsync($"/api/projects/{id}/workflows/runs/{blank.GetProperty("runId").GetString()}"))).GetProperty("trace")
+            .EnumerateArray().Single(t => t.GetProperty("node").GetString() == "search").GetProperty("outcomes")[0];
+        Assert.Equal(("Failure", noValue), (failed.GetProperty("outcome").GetString(), failed.GetProperty("message").GetString()));
+
+        // Then one of them, by its id.
+        await SaveFlowAsync("get", new { path = "get", method = "get", reply = "respondNode" }, ("file", "GetFile", new { by = "id", id = "{{ query.id }}" }), ("reply", "Respond", new { respondsWith = "file" }));
+        Assert.Equal("invoice-7.pdf", await caller.GetStringAsync($"/hooks/development/{stub}/get?id={file.GetProperty("id").GetString()}"));
+
+        // A Respond node the run never reached: 500 too. With something on the step's Failure, the workflow has it in hand.
+        Assert.Contains("isn't a file's id", (await Fails("get?id=nope")).GetProperty("error").GetString());
+        await Ok<JsonElement>(await owner.PostAsJsonAsync($"/api/projects/{id}/workflows", new
+        {
+            workflow = new
+            {
+                name = "handled",
+                nodes = new object[]
+                {
+                    new { id = "hook", type = "WebHookTrigger", settings = new { path = "handled", method = "get" } }, new { id = "file", type = "GetFile", settings = new { by = "id", id = "{{ query.id }}" } },
+                    new { id = "none", type = "SetValues", settings = new { values = new[] { new { name = "found", value = "false" } }, keepOthers = false } }
+                },
+                connections = new[] { new { from = "hook", output = "Success", to = "file" }, new { from = "file", output = "Failure", to = "none" } }
+            }
+        }, Json));
+        Assert.Equal(HttpStatusCode.OK, (await caller.GetAsync($"/hooks/development/{stub}/handled?id=nope")).StatusCode);
+
+        // Execute step runs it for real, as it only reads.
+        var step = await Ok<JsonElement>(await owner.PostAsJsonAsync($"/api/projects/{id}/pipelines/step", new
+        {
+            pipeline = new { name = "one", nodes = new[] { new { id = "search", type = "FileSearch", settings = new { search = new { text = "{{ word }}" } } } }, connections = Array.Empty<object>() },
+            node = "search", inputs = new[] { new { values = new { word = "memo" } } }
+        }, Json));
+        Assert.Contains("memo.txt", step.GetRawText());
+    }
+
     /// <summary>Saves a workflow with a Web hook trigger, and a Respond node after it when it has settings.</summary>
     private static async Task<JsonElement> SaveAsync(HttpClient owner, string id, string name, object hook, object? respond)
         => await Ok<JsonElement>(await owner.PostAsJsonAsync($"/api/projects/{id}/workflows", new
