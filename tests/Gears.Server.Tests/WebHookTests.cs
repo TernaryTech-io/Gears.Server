@@ -208,6 +208,144 @@ public class WebHookTests
         Assert.Contains(unnamed.GetProperty("issues").EnumerateArray(), i => i.GetProperty("path").GetString() == "nodes[hook].settings.secret");
     }
 
+    [Fact]
+    public async Task A_web_hooks_options_say_who_may_call_and_what_the_answer_holds()
+    {
+        using var app = new GearsApp(Edition.Enterprise);
+        var owner = await app.ActivateAsync();
+        var id = (await Ok<JsonElement>(await owner.PostAsJsonAsync("/api/projects", new { name = "Shop Options", provider = "Sqlite" }, Json))).GetProperty("id").GetString()!;
+        await SaveModelAsync(owner, id, new { models = new[] { new { name = "Order", properties = new[] { new { name = "Number", type = "String", maxLength = 20 } } } } });
+        var project = app.Services.GetRequiredService<IDataSourceProvider<IGearsRecord, Key>>().Find<GearsProject>(q => q.ToList()).Single(p => p.Id.ToString() == id);
+        var stub = app.Services.GetRequiredService<ProjectService>().AppStub(project);
+        var caller = app.CreateClient();
+        Task<JsonElement> Save(string name, object hook, object? respond = null) => SaveAsync(owner, id, name, hook, respond);
+        Task<HttpResponseMessage> Send(HttpMethod method, string path, HttpContent? content = null, params (string Name, string Value)[] headers)
+        {
+            var request = new HttpRequestMessage(method, $"/hooks/development/{stub}/{path}") { Content = content };
+            foreach (var (name, value) in headers) request.Headers.TryAddWithoutValidation(name, value);
+            return caller.SendAsync(request);
+        }
+        Task<HttpResponseMessage> Call(string path, params (string Name, string Value)[] headers)
+            => Send(HttpMethod.Post, path, new StringContent("""{"name":"Ann","total":5}""", Encoding.UTF8, "application/json"), headers);
+        static string? Told(HttpResponseMessage response, string header) => response.Headers.TryGetValues(header, out var values) ? string.Join(", ", values) : null;
+        async Task<int> RunsAsync(string workflow) => (await Ok<JsonElement>(await owner.GetAsync($"/api/projects/{id}/workflows/runs?workflow={workflow}"))).GetArrayLength();
+
+        // Another site's page: asked about first by its browser, told it may read the answer, and an error too.
+        await Save("shop", new { path = "shop", method = "post", allowedOrigins = "https://shop.example.com", responseHeaders = new[] { new { name = "X-Name", value = "{{ body.name }}" } } });
+        var asked = await Send(HttpMethod.Options, "shop", null, ("Origin", "https://shop.example.com"), ("Access-Control-Request-Method", "POST"), ("Access-Control-Request-Headers", "content-type"));
+        Assert.Equal((HttpStatusCode.NoContent, "https://shop.example.com", "POST", "content-type"),
+            (asked.StatusCode, Told(asked, "Access-Control-Allow-Origin"), Told(asked, "Access-Control-Allow-Methods"), Told(asked, "Access-Control-Allow-Headers")));
+        Assert.Equal(0, await RunsAsync("shop"));
+        var shop = await Call("shop", ("Origin", "https://shop.example.com"));
+        Assert.Equal((HttpStatusCode.OK, "https://shop.example.com", "Origin", "Ann", "X-Name"),
+            (shop.StatusCode, Told(shop, "Access-Control-Allow-Origin"), Told(shop, "Vary"), Told(shop, "X-Name"), Told(shop, "Access-Control-Expose-Headers")));
+        var large = await Send(HttpMethod.Post, "shop", new ByteArrayContent(new byte[1024 * 1024 + 1]), ("Origin", "https://shop.example.com"));
+        Assert.Equal("https://shop.example.com", Told(large, "Access-Control-Allow-Origin"));
+        await Problem(large, 400, "validation");
+        var other = await Call("shop", ("Origin", "https://evil.example.com"));
+        Assert.Null(Told(other, "Access-Control-Allow-Origin"));
+        await Problem(other, 403, "forbidden");
+        var askedOther = await Send(HttpMethod.Options, "shop", null, ("Origin", "https://evil.example.com"), ("Access-Control-Request-Method", "POST"));
+        Assert.Null(Told(askedOther, "Access-Control-Allow-Origin"));
+        // The server's own pages, and a call that isn't a page's.
+        Assert.Equal(HttpStatusCode.OK, (await Call("shop", ("Origin", "http://localhost"))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Call("shop")).StatusCode);
+        Assert.Equal(3, await RunsAsync("shop"));
+
+        // The test's caller has no address, so it's in no list; the caller isn't told why.
+        var kept = await Save("inside", new { path = "inside", allowedIps = "10.0.0.0/8, office" });
+        Assert.Contains(kept.GetProperty("issues").EnumerateArray(), i => i.GetProperty("path").GetString() == "nodes[hook].settings.allowedIps");
+        var outside = await Call("inside");
+        Assert.DoesNotContain("allow list", await outside.Content.ReadAsStringAsync());
+        await Problem(outside, 403, "forbidden");
+        await Save("people", new { path = "people", ignoreBots = true });
+        await Problem(await Call("people", ("User-Agent", "Slackbot-LinkExpanding 1.0")), 403, "forbidden");
+        Assert.Equal(HttpStatusCode.OK, (await Call("people", ("User-Agent", "GitHub-Hookshot/044aadd"))).StatusCode);
+        Assert.Equal(1, await RunsAsync("people"));
+
+        // What it answers with: a status, data, one value, text, or nothing.
+        async Task<(HttpStatusCode, string?, string)> Answered(string path)
+        {
+            var answer = await Call(path);
+            return (answer.StatusCode, answer.Content.Headers.ContentType?.MediaType, await answer.Content.ReadAsStringAsync());
+        }
+        await Save("data", new { path = "data", responseCode = "created", responseData = "{ \"hi\": {{ body.name }}, \"n\": {{ body.total * 2 }} }" });
+        Assert.Equal((HttpStatusCode.Created, "application/json", """{"hi":"Ann","n":10}"""), await Answered("data"));
+        await Save("value", new { path = "value", responseField = "body.total" });
+        Assert.Equal((HttpStatusCode.OK, "application/json", "5"), await Answered("value"));
+        await Save("text", new { path = "text", reply = "atOnce", responseCode = "ok", responseData = "Thanks, {{ body.name }}" });
+        Assert.Equal((HttpStatusCode.OK, "text/plain", "Thanks, Ann"), await Answered("text"));
+        await Save("typed", new { path = "typed", responseData = "<ok>{{ x }}</ok>", responseDataFixed = true, responseHeaders = new[] { new { name = "Content-Type", value = "application/xml" } } });
+        Assert.Equal((HttpStatusCode.OK, "application/xml", "<ok>{{ x }}</ok>"), await Answered("typed"));
+        await Save("nothing", new { path = "nothing", noBody = true });
+        Assert.Equal((HttpStatusCode.NoContent, null, ""), await Answered("nothing"));
+        await Save("nothing-yet", new { path = "nothing-yet", reply = "atOnce", noBody = true });
+        Assert.Equal((HttpStatusCode.Accepted, null, ""), await Answered("nothing-yet"));
+
+        // Raw body: the text as it came, not its JSON.
+        await Save("raw", new { path = "raw", rawBody = true, responseField = "body" });
+        Assert.Equal("""{"name":"Ann","total":5}""", JsonSerializer.Deserialize<string>((await Answered("raw")).Item3));
+    }
+
+    [Fact]
+    public async Task A_web_hook_takes_files_and_answers_with_one()
+    {
+        using var app = new GearsApp(Edition.Enterprise);
+        var owner = await app.ActivateAsync();
+        var id = (await Ok<JsonElement>(await owner.PostAsJsonAsync("/api/projects", new { name = "Shop Files", provider = "Sqlite" }, Json))).GetProperty("id").GetString()!;
+        await SaveModelAsync(owner, id, new { models = new[] { new { name = "Order", properties = new[] { new { name = "Number", type = "String", maxLength = 20 } } } } });
+        var project = app.Services.GetRequiredService<IDataSourceProvider<IGearsRecord, Key>>().Find<GearsProject>(q => q.ToList()).Single(p => p.Id.ToString() == id);
+        var stub = app.Services.GetRequiredService<ProjectService>().AppStub(project);
+        var caller = app.CreateClient();
+        byte[] scan = [37, 80, 68, 70, 0, 13, 10, 255, 10];
+        async Task<string[]> FilesAsync() => [.. (await Ok<JsonElement>(await owner.GetAsync($"/api/projects/{id}/environments/development/files"))).EnumerateArray()
+            .Select(f => f.GetProperty("fileName").GetString()!).Order(StringComparer.Ordinal)];
+
+        // A form: its fields are the body, its file is kept, and sent straight back.
+        await SaveAsync(owner, id, "scans", new { path = "scans", fileField = "scan", reply = "respondNode" },
+            new { respondsWith = "file", file = "scan.id", fileName = "{{ body.number }}.pdf" });
+        MultipartFormDataContent Form()
+        {
+            var file = new ByteArrayContent(scan);
+            file.Headers.ContentType = new("application/pdf");
+            return new MultipartFormDataContent { { new StringContent("A-1"), "number" }, { file, "upload", "lease.pdf" } };
+        }
+        var back = await caller.PostAsync($"/hooks/development/{stub}/scans", Form());
+        Assert.Equal((HttpStatusCode.OK, "application/pdf", "attachment", "A-1.pdf"),
+            (back.StatusCode, back.Content.Headers.ContentType!.MediaType, back.Content.Headers.ContentDisposition!.DispositionType, back.Content.Headers.ContentDisposition.FileName!.Trim('"')));
+        Assert.Equal(scan, await back.Content.ReadAsByteArrayAsync());
+        Assert.Equal("sandbox allow-forms", back.Headers.GetValues("Content-Security-Policy").Single());
+        Assert.Equal(["lease.pdf"], await FilesAsync());
+
+        // The item: the file by its field's name too. A body that's the file itself has no fields.
+        await SaveAsync(owner, id, "item", new { path = "item", fileField = "scan" }, null);
+        var item = await Ok<JsonElement>(await caller.PostAsync($"/hooks/development/{stub}/item", Form()));
+        Assert.Equal(("A-1", "lease.pdf"), (item.GetProperty("body").GetProperty("number").GetString(), item.GetProperty("body").GetProperty("upload").GetProperty("name").GetString()));
+        Assert.Equal(item.GetProperty("scan").GetProperty("id").GetString(), item.GetProperty("body").GetProperty("upload").GetProperty("id").GetString());
+        var bare = new ByteArrayContent(scan);
+        bare.Headers.ContentType = new("image/png");
+        var alone = await Ok<JsonElement>(await caller.PostAsync($"/hooks/development/{stub}/item", bare));
+        Assert.EndsWith(".png", alone.GetProperty("scan").GetProperty("name").GetString());
+        Assert.Equal(JsonValueKind.Null, alone.GetProperty("body").ValueKind);
+        Assert.Equal(3, (await FilesAsync()).Length);
+
+        // Shown in place: a PDF isn't sandboxed, as browsers show none that is.
+        await SaveAsync(owner, id, "show", new { path = "show", method = "get", reply = "respondNode" }, new { respondsWith = "file", file = "query.file", fileShown = true });
+        var shown = await caller.GetAsync($"/hooks/development/{stub}/show?file={item.GetProperty("scan").GetProperty("id").GetString()}");
+        Assert.Equal((HttpStatusCode.OK, "inline", false), (shown.StatusCode, shown.Content.Headers.ContentDisposition!.DispositionType, shown.Headers.Contains("Content-Security-Policy")));
+
+        // Without the option, a file isn't kept, and a body is held to 1 MB; a form cut short is refused.
+        await SaveAsync(owner, id, "plain", new { path = "plain" }, null);
+        await Ok<JsonElement>(await caller.PostAsync($"/hooks/development/{stub}/plain", Form()));
+        var big = new ByteArrayContent(new byte[2 * 1024 * 1024]);
+        big.Headers.ContentType = new("application/octet-stream");
+        await Problem(await caller.PostAsync($"/hooks/development/{stub}/plain", big), 400, "validation");
+        var cut = new ByteArrayContent("--XX\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nhel"u8.ToArray());
+        cut.Headers.TryAddWithoutValidation("Content-Type", "multipart/form-data; boundary=XX");
+        await Problem(await caller.PostAsync($"/hooks/development/{stub}/item", cut), 400, "validation");
+        Assert.Equal(3, (await FilesAsync()).Length);
+    }
+
     /// <summary>Saves a workflow with a Web hook trigger, and a Respond node after it when it has settings.</summary>
     private static async Task<JsonElement> SaveAsync(HttpClient owner, string id, string name, object hook, object? respond)
         => await Ok<JsonElement>(await owner.PostAsJsonAsync($"/api/projects/{id}/workflows", new
