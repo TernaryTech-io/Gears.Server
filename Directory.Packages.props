@@ -1,7 +1,7 @@
 <Project>
   <PropertyGroup>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
-    <GearsCoreVersion>0.2.6</GearsCoreVersion>
+    <GearsCoreVersion>0.2.7</GearsCoreVersion>
     <GearsConnectorsVersion>0.1.4</GearsConnectorsVersion>
     <!-- The templates new projects are created from. -->
     <GearsTemplatesVersion>0.1.2</GearsTemplatesVersion>
