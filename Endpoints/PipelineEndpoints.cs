@@ -21,6 +21,9 @@ public sealed record GroupsRequest(IReadOnlyList<AutomationGroupEntry>? Groups);
 /// <summary>Execute step: the pipeline as drawn, the node to run, and its input states (none for a first step).</summary>
 public sealed record StepRequest(PipelineDefinition Pipeline, string Node, List<System.Text.Json.Nodes.JsonObject>? Inputs);
 
+/// <summary>The model, file type or shape a record node goes from or into, and how many samples of it.</summary>
+public sealed record RecordShapeRequest(string? Name, int? Count, int? Seed);
+
 /// <summary>A trigger's items (Trigger-Models-Plan step 3): its type and settings, how many, the seed, and whether it's a pipeline's.</summary>
 public sealed record TriggerItemsRequest(string? Type, System.Text.Json.Nodes.JsonObject? Settings, int? Count, int? Seed, string? Kind);
 
@@ -64,6 +67,17 @@ internal static class PipelineEndpoints
             var document = (await models.ReadAsync(project, token, shapes: true)).Document;
             return Results.Ok(TriggerItems.Make(document, request.Type.Trim(), request.Settings ?? [], request.Count ?? 3, request.Seed ?? 1,
                 pipeline: string.Equals(request.Kind, "pipeline", StringComparison.OrdinalIgnoreCase)));
+        }).RequireAuthorization();
+
+        // A model, file type or shape as the Create, Update and Upsert Record nodes lay it out: its
+        // properties (relations' keys among them), and sample items of it. Nothing is read or saved.
+        api.MapPost("/projects/{id}/automation/record-shape", async (string id, RecordShapeRequest request, ProjectService projects, Modeling.ModelService models,
+            HttpContext context, CancellationToken token) =>
+        {
+            var project = Access(projects, context, id, ProjectRole.Viewer).Project;
+            if (string.IsNullOrWhiteSpace(request.Name))
+                throw new GearsException(GearsError.Validation, "Say which model, file type or shape.");
+            return Results.Ok(RecordShapes.Of((await models.ReadAsync(project, token, shapes: true)).Document, request.Name, request.Count ?? 1, request.Seed ?? 1));
         }).RequireAuthorization();
 
         // Their groups and the workflows' (.gears/groups.json): read by anyone on the project, in an

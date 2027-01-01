@@ -75,6 +75,8 @@ public class StepTests
                     }
                 },
                 new { id = "validate", type = "Validate" },
+                new { id = "table", type = "ExtractTable", settings = (object)new { source = "Customer List", model = "Customer", batchSize = 1 } },
+                new { id = "some", type = "ExtractTable", settings = (object)new { source = "Customer List", model = "Customer", readAllRows = false, maxRows = 2 } },
                 new { id = "mine", type = "CheckDefinitions" }
             },
             connections = new[] { new { from = "read", output = "Customer", to = "map" }, new { from = "map", output = "Success", to = "validate" } }
@@ -99,6 +101,15 @@ public class StepTests
         var stored = await Ok<JsonElement>(await owner.PostAsJsonAsync($"/api/projects/{id}/query/run",
             new { source = "CustomerRecord", columns = new[] { "Customer" }, sort = Array.Empty<object>(), skip = 0, take = 10 }, Json));
         Assert.Empty(stored.GetProperty("result").GetProperty("rows").EnumerateArray());
+
+        // Extract Table, for pipelines only, runs here too: the same rows out of Records, or the first of them.
+        foreach (var (node, names) in new[] { ("table", new[] { "Ada Lovelace", "Alan Turing", "Grace Hopper" }), ("some", ["Ada Lovelace", "Alan Turing"]) })
+        {
+            var table = await Step(node);
+            var sent = table.GetProperty("items").EnumerateArray().ToList();
+            Assert.All(sent, r => Assert.Equal("Records", r.GetProperty("output").GetString()));
+            Assert.Equal(names, sent.Select(r => Values(r).GetProperty("Customer").GetString()).Order());
+        }
 
         // Map, over what the step before sent out: trimmed to the shape's lengths.
         var mapped = await Step("map", rows.Select(r => r.GetProperty("state")));

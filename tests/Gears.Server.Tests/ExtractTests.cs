@@ -16,7 +16,7 @@ namespace Gears.Server.Tests;
 [Trait("Category", "Integration")]
 public class ExtractTests
 {
-    private const string Csv = "Customer;Account;Balance\nAda Lovelace;A-1;1.234,50\nAlan Turing;A-2;340\nGrace Hopper;A-3;lots\n";
+    private const string Csv = "Customer;Account;Balance\nAda Lovelace;A-1;1.234,50\nAlan Turing;A-2;340\nGrace Hopper;A-3;lots\nKurt Godel;A-4;2,50\n";
 
     [Fact]
     public async Task The_data_source_node_stores_a_csv_files_rows_in_its_models_project_copy()
@@ -66,6 +66,15 @@ public class ExtractTests
             new System.Text.Json.Nodes.JsonArray(new System.Text.Json.Nodes.JsonObject { ["converter"] = "German money", ["source"] = "Customer List" });
         await SaveModelAsync(owner, id, JsonDocument.Parse(document.ToJsonString()).RootElement);
 
+        // What a filter on its rows offers: the file's models and their fields, with what each can be compared by.
+        var schema = await Ok<JsonElement>(await owner.GetAsync($"/api/projects/{id}/query/schema?environment=development&dataSource={Uri.EscapeDataString("Customer List")}"));
+        var file = Assert.Single(schema.GetProperty("sources").EnumerateArray().ToList());
+        Assert.Equal("Customer", file.GetProperty("name").GetString());
+        var fields = file.GetProperty("fields").EnumerateArray().ToDictionary(f => f.GetProperty("name").GetString()!);
+        Assert.Equal(["Account", "Balance", "Customer"], fields.Keys.Order());
+        Assert.Equal(("Text", "Decimal"), (fields["Account"].GetProperty("type").GetString(), fields["Balance"].GetProperty("type").GetString()));
+        Assert.Contains("GreaterThan", fields["Balance"].GetProperty("operators").EnumerateArray().Select(o => o.GetString()));
+
         // The project's Worker: the standard nodes are in its palette.
         await Ok<JsonElement>(await owner.PostAsJsonAsync($"/api/projects/{id}/pipelines", new
         {
@@ -81,10 +90,18 @@ public class ExtractTests
         var types = catalog.GetProperty("nodeTypes").EnumerateArray().ToDictionary(t => t.GetProperty("key").GetString()!);
         Assert.Equal(("Extract", "models"), (types["DataSource"].GetProperty("category").GetString(), types["DataSource"].GetProperty("outputsFrom").GetString()));
         Assert.Contains("ExternalApi", types.Keys);
+        // Extract Table took its place: one model, for pipelines only, and not only in the Worker (Execute step runs it).
+        Assert.Equal("Extract Table", types["DataSource"].GetProperty("replacedBy").GetString());
+        var table = types["ExtractTable"];
+        Assert.Equal(("Pipeline", false), (table.GetProperty("usage").GetString(), table.GetProperty("workerOnly").GetBoolean()));
+        var one = table.GetProperty("settings").EnumerateArray().Single(s => s.GetProperty("name").GetString() == "model");
+        Assert.Equal(("sourceModels", "source", "text"), (one.GetProperty("picks").GetString(), one.GetProperty("of").GetString(), one.GetProperty("type").GetString()));
+        var filter = table.GetProperty("settings").EnumerateArray().Single(s => s.GetProperty("name").GetString() == "filter");
+        Assert.Equal(("filter", "model"), (filter.GetProperty("picks").GetString(), filter.GetProperty("of").GetString()));
         var models = types["DataSource"].GetProperty("settings").EnumerateArray().Single(s => s.GetProperty("name").GetString() == "models");
         Assert.Equal(("sourceModels", "source"), (models.GetProperty("picks").GetString(), models.GetProperty("of").GetString()));
 
-        // A connection from the model's output is one the checks know.
+        // Extract Table in its place, leaving out Kurt, whose balance is less; a connection from Records is one the checks know.
         var saved = await Ok<JsonElement>(await owner.PutAsJsonAsync($"/api/projects/{id}/pipelines/customers", new
         {
             pipeline = new
@@ -92,7 +109,11 @@ public class ExtractTests
                 name = "customers",
                 nodes = new object[]
                 {
-                    new { id = "read", type = "DataSource", settings = (object)new { source = "Customer List", models = new[] { "Customer" } } },
+                    new { id = "read", type = "ExtractTable", settings = (object)new
+                    {
+                        source = "Customer List", model = "Customer", batchSize = 2,
+                        filter = new { kind = "group", logic = "And", children = new[] { new { kind = "condition", field = "Balance", @operator = "GreaterThan", value = "{{ 100 * 3 }}" } } }
+                    } },
                     new
                     {
                         id = "map", type = "Map", settings = (object)new
@@ -110,7 +131,7 @@ public class ExtractTests
                 },
                 connections = new[]
                 {
-                    new { from = "read", output = "Customer", to = "map" }, new { from = "map", output = "Success", to = "validate" },
+                    new { from = "read", output = "Records", to = "map" }, new { from = "map", output = "Success", to = "validate" },
                     new { from = "validate", output = "Success", to = "later" }
                 }
             }
