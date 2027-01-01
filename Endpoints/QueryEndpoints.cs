@@ -49,6 +49,15 @@ internal static class QueryEndpoints
             if (!string.IsNullOrEmpty(dataSource))
             {
                 var source = await databases.SourceAsync(access.Project, environment ?? EnvironmentSlug.Development, dataSource, token);
+                // A file isn't queried here: its models' fields are for a filter on its rows (Extract Table's).
+                if (source.Kind is DataSourceKind.Csv or DataSourceKind.Xlsx)
+                    return Results.Ok(new
+                    {
+                        provider = (DataSourceProvider?)null, dialect = QueryDialect.Memory, language = string.Empty, canWrite = false, canRaw = false,
+                        sources = (source.Model is { } only ? [only] : source.Models ?? []).Select(QuerySchema.ForFile)
+                            .Select(s => new { s.Name, fields = Fields(s), relations = Array.Empty<object>() }),
+                        datasets = Array.Empty<object>()
+                    });
                 var provider = source.Database?.Provider ?? throw new GearsException(GearsError.Validation, $"{source.Name} isn't a database.");
                 return Results.Ok(new
                 {
