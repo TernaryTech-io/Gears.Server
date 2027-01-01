@@ -82,7 +82,11 @@ public class WorkflowTests
         };
 
         // Saved as a pipeline is, in its own folder.
-        await Ok<JsonElement>(await owner.PostAsJsonAsync($"/api/projects/{id}/workflows", new { workflow }, Json));
+        var saved = await Ok<JsonElement>(await owner.PostAsJsonAsync($"/api/projects/{id}/workflows", new { workflow }, Json));
+        // An Extract node is for pipelines only now: a workflow that has one is told so, and still runs it.
+        var issue = Assert.Single(saved.GetProperty("issues").EnumerateArray());
+        Assert.Equal(("Warning", "nodes[read]"), (issue.GetProperty("severity").GetString(), issue.GetProperty("path").GetString()));
+        Assert.Contains("for pipelines only", issue.GetProperty("message").GetString());
         var listed = await Ok<JsonElement>(await owner.GetAsync($"/api/projects/{id}/workflows"));
         Assert.Equal(["import-customers"], listed.GetProperty("pipelines").EnumerateArray().Select(w => w.GetProperty("name").GetString()));
         Assert.Empty((await Ok<JsonElement>(await owner.GetAsync($"/api/projects/{id}/pipelines"))).GetProperty("pipelines").EnumerateArray());

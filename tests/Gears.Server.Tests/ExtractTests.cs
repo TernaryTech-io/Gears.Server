@@ -81,10 +81,16 @@ public class ExtractTests
         var types = catalog.GetProperty("nodeTypes").EnumerateArray().ToDictionary(t => t.GetProperty("key").GetString()!);
         Assert.Equal(("Extract", "models"), (types["DataSource"].GetProperty("category").GetString(), types["DataSource"].GetProperty("outputsFrom").GetString()));
         Assert.Contains("ExternalApi", types.Keys);
+        // Extract Table took its place: one model, for pipelines only, and not only in the Worker (Execute step runs it).
+        Assert.Equal("Extract Table", types["DataSource"].GetProperty("replacedBy").GetString());
+        var table = types["ExtractTable"];
+        Assert.Equal(("Pipeline", false), (table.GetProperty("usage").GetString(), table.GetProperty("workerOnly").GetBoolean()));
+        var one = table.GetProperty("settings").EnumerateArray().Single(s => s.GetProperty("name").GetString() == "model");
+        Assert.Equal(("sourceModels", "source", "text"), (one.GetProperty("picks").GetString(), one.GetProperty("of").GetString(), one.GetProperty("type").GetString()));
         var models = types["DataSource"].GetProperty("settings").EnumerateArray().Single(s => s.GetProperty("name").GetString() == "models");
         Assert.Equal(("sourceModels", "source"), (models.GetProperty("picks").GetString(), models.GetProperty("of").GetString()));
 
-        // A connection from the model's output is one the checks know.
+        // Extract Table in its place; a connection from Records is one the checks know.
         var saved = await Ok<JsonElement>(await owner.PutAsJsonAsync($"/api/projects/{id}/pipelines/customers", new
         {
             pipeline = new
@@ -92,7 +98,7 @@ public class ExtractTests
                 name = "customers",
                 nodes = new object[]
                 {
-                    new { id = "read", type = "DataSource", settings = (object)new { source = "Customer List", models = new[] { "Customer" } } },
+                    new { id = "read", type = "ExtractTable", settings = (object)new { source = "Customer List", model = "Customer", batchSize = 2 } },
                     new
                     {
                         id = "map", type = "Map", settings = (object)new
@@ -110,7 +116,7 @@ public class ExtractTests
                 },
                 connections = new[]
                 {
-                    new { from = "read", output = "Customer", to = "map" }, new { from = "map", output = "Success", to = "validate" },
+                    new { from = "read", output = "Records", to = "map" }, new { from = "map", output = "Success", to = "validate" },
                     new { from = "validate", output = "Success", to = "later" }
                 }
             }

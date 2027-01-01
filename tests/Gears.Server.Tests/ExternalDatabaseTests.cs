@@ -88,9 +88,16 @@ public class ExternalDatabaseTests
                             }
                         }
                     },
-                    new { id = "later", type = "DeleteFile", settings = (object)new { } }
+                    new { id = "later", type = "DeleteFile", settings = (object)new { } },
+                    // Extract Table, once that's read: seven of the same table's rows, three at a time.
+                    new { id = "some", type = "ExtractTable", settings = (object)new { source = "CRM Database", model = "CrmAccount", batchSize = 3, readAllRows = false, maxRows = 7 } },
+                    new { id = "taken", type = "DeleteFile", settings = (object)new { } }
                 },
-                connections = new[] { new { from = "read", output = "CrmAccount", to = "later" } }
+                connections = new[]
+                {
+                    new { from = "read", output = "CrmAccount", to = "later" }, new { from = "read", output = "Success", to = "some" },
+                    new { from = "some", output = "Records", to = "taken" }
+                }
             }
         }, Json));
         await RunSucceedsAsync(owner, id, await Ok<JsonElement>(await owner.PostAsync($"/api/projects/{id}/nodes/refresh", null)));
@@ -119,13 +126,15 @@ public class ExternalDatabaseTests
         int Count(string node, string state) => status.GetProperty("nodes").EnumerateArray()
             .Where(c => c.GetProperty("nodeId").GetString() == node && c.GetProperty("status").GetString() == state).Sum(c => c.GetProperty("count").GetInt32());
         Assert.Equal((1, 10), (Count("read", "Done"), Count("later", "Failed"))); // the ten west accounts reached the next node
+        Assert.Equal((1, 7), (Count("some", "Done"), Count("taken", "Failed")));
 
         var rows = await Ok<JsonElement>(await owner.PostAsJsonAsync($"/api/projects/{id}/query/run",
             new { source = "CrmAccountRecord", columns = new[] { "FullName", "Region" }, sort = new[] { new { field = "FullName" } }, skip = 0, take = 50 }, Json));
         var stored = rows.GetProperty("result").GetProperty("rows").EnumerateArray().Select(r => (r[0].GetString(), r[1].GetString())).ToList();
-        Assert.Equal(10, stored.Count);
-        Assert.All(stored, r => Assert.Equal("west", r.Item2));
-        Assert.Equal("Account 03", stored[0].Item1);
+        // Both reads store what they read: the ten west accounts, and Extract Table's seven.
+        Assert.Equal(17, stored.Count);
+        var west = stored.Where(r => r.Item2 == "west").Select(r => r.Item1).Distinct().ToList();
+        Assert.Equal((10, "Account 03"), (west.Count, west[0]));
 
         await Ok<JsonElement>(await owner.PostAsync($"/api/projects/{id}/environments/development/worker/stop", null));
     }
