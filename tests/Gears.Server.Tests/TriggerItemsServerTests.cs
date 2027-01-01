@@ -49,6 +49,16 @@ public class TriggerItemsServerTests
         await Problem(await viewer.PostAsJsonAsync(items, new { type = "ManualTrigger", settings = new { model = "Nowhere" } }, Json), 400, "validation");
         await Problem(await viewer.PostAsJsonAsync(items, new { type = "ScheduleTrigger", settings = new { } }, Json), 400, "validation");
 
+        // A model as the record nodes lay it out, and samples of it: anyone on the project.
+        var shapes = $"/api/projects/{id}/automation/record-shape";
+        var customer = await Ok<JsonElement>(await viewer.PostAsJsonAsync(shapes, new { name = "Customer", count = 2 }, Json));
+        Assert.Equal(["Name", "Email"], customer.GetProperty("fields").EnumerateArray().Select(f => f.GetProperty("name").GetString()!));
+        Assert.Equal(2, customer.GetProperty("items").GetArrayLength());
+        var contract = await Ok<JsonElement>(await viewer.PostAsJsonAsync(shapes, new { name = "Contract" }, Json));
+        Assert.True(contract.GetProperty("fileType").GetBoolean());
+        Assert.True(contract.GetProperty("items")[0].GetProperty("file").GetProperty("fields").TryGetProperty("Counterparty", out _));
+        await Problem(await viewer.PostAsJsonAsync(shapes, new { name = "Nowhere" }, Json), 400, "validation");
+
         // A classified file, as an Explorer action is given it: with its fields.
         var values = Uri.EscapeDataString("""{ "Counterparty": "Acme Holdings" }""");
         var lease = (await Ok<JsonElement>(await owner.PostAsync($"/api/projects/{id}/environments/development/files?fileName=lease.pdf&fileType=Contract&values={values}",

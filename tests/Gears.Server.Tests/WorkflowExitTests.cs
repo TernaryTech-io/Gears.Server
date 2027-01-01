@@ -64,7 +64,14 @@ public class WorkflowExitTests(ITestOutputHelper output)
         var nodes = new object[]
         {
             new { id = "hook", type = "WebHookTrigger", settings = (object)new { path = "orders", reply = "respondNode" } },
-            new { id = "save", type = "Import", settings = (object)new { model = "Order", mode = "upsert", key = "Number", from = "body" } },
+            new
+            {
+                id = "save", type = "UpsertRecord", settings = (object)new
+                {
+                    into = "Order", keyProperty = "Number", key = "{{ body.number }}",
+                    values = new[] { new { name = "Customer", value = "{{ body.customer }}" }, new { name = "Total", value = "{{ body.total }}" } }
+                }
+            },
             new
             {
                 id = "ship", type = "HttpRequest", settings = (object)new
